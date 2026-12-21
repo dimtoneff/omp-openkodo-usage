@@ -1,8 +1,14 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { buildPanelLines, formatDuration } from "./panel";
+import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
+import { buildPanelLines, formatDuration, type PanelSize } from "./panel";
+import { showSizePicker } from "./size-picker";
 import { fetchOpenKodoUsage, isOpenKodoModel, type OpenKodoUsage } from "./usage";
 
 const WIDGET_KEY = "openkodo.usage";
+const SIZE_STATE_FILE = join(homedir(), ".omp", "agent", "state", "omp-openkodo-usage.json");
 const ENTRY_TYPE = "openkodo-usage.enabled";
 const MODEL_CHECK_MS = 1_000;
 const DEFAULT_POLL_MS = 300_000;
@@ -10,12 +16,16 @@ const MIN_POLL_MS = 5_000;
 const MAX_POLL_MS = 86_400_000;
 const FETCH_TIMEOUT_MS = 10_000;
 const MAX_ERROR_LENGTH = 160;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
 
 const OPENKODO_SUBCOMMANDS: { name: string; description: string; usage?: string }[] = [
 	{ name: "on", description: "Show the OpenKodo usage panel" },
 	{ name: "off", description: "Hide the OpenKodo usage panel" },
 	{ name: "refresh", description: "Refresh usage now" },
 	{ name: "interval", usage: "<seconds>", description: "Set the refresh interval (5s-24h)" },
+	{ name: "size", description: "Change the panel size with preview" },
+	{ name: "align", usage: "[left|right]", description: "Set the panel position (right by default)" },
 ];
 
 const NO_KEY_ERROR = "no OpenKodo API key configured";
@@ -23,6 +33,7 @@ const KEY_RESOLUTION_ERROR = "could not resolve OpenKodo API key";
 const TIMEOUT_ERROR = "request timed out";
 const UNREACHABLE_ERROR = "cannot reach OpenKodo";
 
+type PanelAlign = "left" | "right";
 type RefreshMode = "force" | "routine";
 type NotifyType = "info" | "warning" | "error";
 
@@ -54,6 +65,24 @@ const fetchErrorMessage = (error: unknown): string => {
 	return UNREACHABLE_ERROR;
 };
 
+const sampleUsage = (now: number): OpenKodoUsage => ({
+	plan: "Pro",
+	plan_code: "pro",
+	email: "dev@example.com",
+	credits_remaining_micros: 5_000_000,
+	credits_included_micros: 10_000_000,
+	cost_5h_micros: 1_450_000,
+	credits_per_5h_micros: 5_000_000,
+	cost_7d_micros: 8_600_000,
+	credits_per_week_micros: 20_000_000,
+	oldest_5h: new Date(now - (5 * HOUR_MS - (3 * HOUR_MS + 12 * 60_000))).toISOString(),
+	oldest_7d: new Date(now - (7 * DAY_MS - (2 * DAY_MS + 4 * HOUR_MS))).toISOString(),
+	period_end: new Date(now + (12 * DAY_MS + 3 * HOUR_MS)).toISOString(),
+	requests_5h: 12,
+	requests_limit_5h: 50,
+	requests_7d: 84,
+});
+
 const decorateOpenKodoCompletionItems = (
 	items: readonly OpenKodoCompletionItem[],
 	enabled: boolean,
@@ -79,6 +108,8 @@ export default function openKodoUsageExtension(pi: ExtensionAPI): void {
 	let inFlight = false;
 	let queued = false;
 	let pollMs = DEFAULT_POLL_MS;
+	let size: PanelSize = "normal";
+	let align: PanelAlign = "right";
 	let modelCheckTimer: OwnedTimer | undefined;
 	let pollTimer: OwnedTimer | undefined;
 	let notifiedHideFailure = false;
@@ -121,9 +152,27 @@ export default function openKodoUsageExtension(pi: ExtensionAPI): void {
 	const render = (ctx: ExtensionContext): void => {
 		if (!isMainTui(ctx) || !visible) return;
 		try {
-			ctx.ui.setWidget(WIDGET_KEY, buildPanelLines({ usage, loading, error }, Date.now()), {
-				placement: "aboveEditor",
-			});
+			ctx.ui.setWidget(
+				WIDGET_KEY,
+				(ui) => {
+					const columns = Math.max(0, ui.size().columns);
+					const lines = buildPanelLines({ usage, loading, error }, Date.now(), size, columns);
+					if (align === "left") return lines;
+					const meterWidth = lines.reduce(
+						(widest, line) =>
+							line.includes("█") || line.includes("░") ? Math.max(widest, visibleWidth(line)) : widest,
+						0,
+					);
+					const meterPad = Math.max(0, columns - meterWidth);
+					return lines.map((line) => {
+						if (line === "") return line;
+						if (line.includes("█") || line.includes("░")) return " ".repeat(meterPad) + line;
+						const pad = columns - visibleWidth(line);
+						return pad > 0 ? " ".repeat(pad) + line : line;
+					});
+				},
+				{ placement: "aboveEditor" },
+			);
 		} catch (cause) {
 			logWarn("openkodo: could not render usage panel", cause);
 		}
@@ -300,24 +349,57 @@ export default function openKodoUsageExtension(pi: ExtensionAPI): void {
 		pollTimer = { clear: () => ctx.clearTimer(pollHandle) };
 	};
 
+	const normalizeSize = (value: unknown): PanelSize =>
+		value === "compact" || value === "large" ? value : "normal";
+
+	const readSavedSettings = (): { size: PanelSize; align: PanelAlign } => {
+		try {
+			const data = JSON.parse(readFileSync(SIZE_STATE_FILE, "utf8")) as
+				| { size?: unknown; align?: unknown }
+				| undefined;
+			return { size: normalizeSize(data?.size), align: normalizeAlign(data?.align) };
+		} catch {
+			return { size: "normal", align: "right" };
+		}
+	};
+
+	const writeSavedSettings = (settings: { size: PanelSize; align: PanelAlign }): void => {
+		mkdirSync(dirname(SIZE_STATE_FILE), { recursive: true });
+		writeFileSync(SIZE_STATE_FILE, `${JSON.stringify(settings)}\n`);
+	};
+
+	const normalizeAlign = (value: unknown): PanelAlign => (value === "left" ? "left" : "right");
+
 	const normalizePollMs = (value: unknown): number | undefined => {
 		if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
 		if (value < MIN_POLL_MS || value > MAX_POLL_MS) return undefined;
 		return Math.round(value);
 	};
 
-	const readPanelStateFromBranch = (ctx: ExtensionContext): { enabled: boolean; pollMs: number } => {
-		const defaults = { enabled: true, pollMs: DEFAULT_POLL_MS };
+	const readPanelStateFromBranch = (
+		ctx: ExtensionContext,
+	): { enabled: boolean; pollMs: number; size: PanelSize; align: PanelAlign } => {
+		const saved = readSavedSettings();
+		const defaults = {
+			enabled: true,
+			pollMs: DEFAULT_POLL_MS,
+			size: saved.size,
+			align: saved.align,
+		};
 		try {
 			const branch = ctx.sessionManager.getBranch();
 			for (let index = branch.length - 1; index >= 0; index--) {
 				const entry = branch[index]!;
 				if (entry.type === "reset_boundary") return defaults;
 				if (entry.type === "custom" && entry.customType === ENTRY_TYPE) {
-					const data = entry.data as { enabled?: unknown; pollMs?: unknown } | undefined;
+					const data = entry.data as
+						| { enabled?: unknown; pollMs?: unknown; size?: unknown; align?: unknown }
+						| undefined;
 					return {
 						enabled: data?.enabled !== false,
 						pollMs: normalizePollMs(data?.pollMs) ?? DEFAULT_POLL_MS,
+						size: data?.size === undefined ? saved.size : normalizeSize(data.size),
+						align: data?.align === undefined ? saved.align : normalizeAlign(data.align),
 					};
 				}
 			}
@@ -339,6 +421,8 @@ export default function openKodoUsageExtension(pi: ExtensionAPI): void {
 		const restored = readPanelStateFromBranch(ctx);
 		enabled = restored.enabled;
 		pollMs = restored.pollMs;
+		size = restored.size;
+		align = restored.align;
 		startTimers(ctx);
 		applyVisibility(ctx);
 	};
@@ -385,7 +469,7 @@ export default function openKodoUsageExtension(pi: ExtensionAPI): void {
 		enabled = next;
 		if (changed) {
 			try {
-				pi.appendEntry(ENTRY_TYPE, { enabled, pollMs });
+				pi.appendEntry(ENTRY_TYPE, { enabled, pollMs, size, align });
 			} catch (cause) {
 				notify(
 					ctx,
@@ -417,7 +501,7 @@ export default function openKodoUsageExtension(pi: ExtensionAPI): void {
 		}
 		pollMs = next;
 		try {
-			pi.appendEntry(ENTRY_TYPE, { enabled, pollMs });
+			pi.appendEntry(ENTRY_TYPE, { enabled, pollMs, size, align });
 		} catch (cause) {
 			notify(
 				ctx,
@@ -428,6 +512,64 @@ export default function openKodoUsageExtension(pi: ExtensionAPI): void {
 		}
 		startTimers(ctx);
 		notify(ctx, `OpenKodo refresh interval: ${formatDuration(pollMs)}`);
+	};
+
+	const setSize = (next: PanelSize, ctx: ExtensionContext): void => {
+		if (next === size) return;
+		size = next;
+		let saved = true;
+		try {
+			pi.appendEntry(ENTRY_TYPE, { enabled, pollMs, size, align });
+			writeSavedSettings({ size, align });
+		} catch (cause) {
+			saved = false;
+			notify(ctx, `OpenKodo panel size is ${size} for this session, but the setting could not be saved`, "warning");
+			logWarn("openkodo: could not save panel size", cause);
+		}
+		render(ctx);
+		if (saved) notify(ctx, `OpenKodo panel size: ${size}`);
+	};
+
+	const setAlign = (next: PanelAlign, ctx: ExtensionContext): void => {
+		if (next === align) {
+			notify(ctx, `OpenKodo panel position: ${align}`);
+			return;
+		}
+		align = next;
+		let saved = true;
+		try {
+			pi.appendEntry(ENTRY_TYPE, { enabled, pollMs, size, align });
+			writeSavedSettings({ size, align });
+		} catch (cause) {
+			saved = false;
+			notify(ctx, `OpenKodo panel position is ${align} for this session, but the setting could not be saved`, "warning");
+			logWarn("openkodo: could not save panel position", cause);
+		}
+		render(ctx);
+		if (saved) notify(ctx, `OpenKodo panel position: ${align}`);
+	};
+
+	const openSizePicker = async (ctx: ExtensionContext): Promise<void> => {
+		const now = Date.now();
+		const hasUsage = usage !== undefined;
+		const previewUsage = usage ?? sampleUsage(now);
+		const previewLoading = hasUsage ? loading : false;
+		const previewError = hasUsage ? error : undefined;
+		const sample = !hasUsage;
+		let picked: PanelSize | undefined;
+		try {
+			picked = await showSizePicker(
+				ctx,
+				size,
+				(s, width) =>
+					buildPanelLines({ usage: previewUsage, loading: previewLoading, error: previewError }, now, s, width),
+				sample,
+			);
+		} catch (cause) {
+			logWarn("openkodo: size picker failed", cause);
+			return;
+		}
+		if (picked) setSize(picked, ctx);
 	};
 
 	pi.registerCommand("openkodo", {
@@ -466,6 +608,24 @@ export default function openKodoUsageExtension(pi: ExtensionAPI): void {
 				setPollMs(seconds, ctx);
 				return;
 			}
+			if (raw === "size") {
+				await openSizePicker(ctx);
+				return;
+			}
+			const alignMatch = /^align(?:\s+(\S+))?$/.exec(raw);
+			if (alignMatch) {
+				const argument = alignMatch[1];
+				if (argument === undefined) {
+					notify(ctx, `OpenKodo panel position: ${align}`);
+					return;
+				}
+				if (argument !== "left" && argument !== "right") {
+					notify(ctx, "Usage: /openkodo align [left|right]", "warning");
+					return;
+				}
+				setAlign(argument, ctx);
+				return;
+			}
 			if (raw === "refresh") {
 				if (!enabled || !isOpenKodoModel(ctx.models.current())) {
 					notify(ctx, "OpenKodo panel is only shown with an OpenKodo model while on", "warning");
@@ -483,7 +643,7 @@ export default function openKodoUsageExtension(pi: ExtensionAPI): void {
 				setEnabled(raw === "on", ctx);
 				return;
 			}
-			notify(ctx, "Usage: /openkodo [on|off|refresh|interval <seconds>]", "warning");
+			notify(ctx, "Usage: /openkodo [on|off|refresh|interval <seconds>|size|align <left|right>]", "warning");
 		},
 	});
 
@@ -492,6 +652,8 @@ export default function openKodoUsageExtension(pi: ExtensionAPI): void {
 		const restored = readPanelStateFromBranch(ctx);
 		enabled = restored.enabled;
 		pollMs = restored.pollMs;
+		size = restored.size;
+		align = restored.align;
 		usage = undefined;
 		error = undefined;
 		loading = false;

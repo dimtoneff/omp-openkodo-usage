@@ -23,8 +23,12 @@ The plan, plan code and email come from the server and appear only when present.
 | `/openkodo off` | Hide the panel. |
 | `/openkodo refresh` | Refresh now. |
 | `/openkodo interval <seconds>` | Set the poll interval, from 5 to 86400. |
+| `/openkodo size` | Pick the panel size with a live preview. |
+| `/openkodo align [left\|right]` | Position the panel; `right` is the default. |
 
-The panel polls every 5 minutes by default. The toggle and interval persist per session branch, and `/clear` restores both defaults.
+The panel polls every 5 minutes by default. The panel size and alignment are saved for the user and restored on restart; the toggle and interval persist per session branch.
+
+Panel size is `normal` by default. `compact` keeps standard text and bars and merges the plan line with the credits line; `large` widens the bars to 30 cells. The panel is right-aligned by default; `/openkodo align left` moves it to the left edge.
 
 ## Install
 

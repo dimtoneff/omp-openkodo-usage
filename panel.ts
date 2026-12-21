@@ -1,7 +1,11 @@
+import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import { sanitizeServerText, type OpenKodoUsage } from "./usage";
 
-const BAR_WIDTH = 28;
-const MAX_LINES = 8;
+export type PanelSize = "compact" | "normal" | "large";
+
+const NORMAL_BAR_WIDTH = 28;
+const LARGE_BAR_WIDTH = 30;
+const MAX_LINES = 10;
 const MAX_TEXT = 160;
 
 const RESET = "\x1b[0m";
@@ -79,10 +83,11 @@ function renewalSuffix(periodEnd: string | undefined, now: number): string {
 	return `renews in ${formatDuration(remaining)}`;
 }
 
-function renderBar(value: number): string {
+function renderBar(value: number, size: PanelSize): string {
+	const width = size === "large" ? LARGE_BAR_WIDTH : NORMAL_BAR_WIDTH;
 	const color = value >= 90 ? RED : value >= 70 ? YELLOW : GREEN;
-	const fill = Math.round((Math.min(100, Math.max(0, value)) / 100) * BAR_WIDTH);
-	return `${color}${FILLED.repeat(fill)}${DIM}${EMPTY.repeat(BAR_WIDTH - fill)}${RESET}`;
+	const fill = Math.round((Math.min(100, Math.max(0, value)) / 100) * width);
+	return `${color}${FILLED.repeat(fill)}${DIM}${EMPTY.repeat(width - fill)}${RESET}`;
 }
 
 interface Meter {
@@ -92,29 +97,52 @@ interface Meter {
 	suffix: string;
 }
 
-function renderMeter(meter: Meter, spend: string, spendWidth: number): string {
+function renderMeter(meter: Meter, spend: string, spendWidth: number, size: PanelSize): string {
 	const value = percent(meter.used, meter.limit);
 	const percentText = `${Math.round(value)}%`.padStart(4);
 	const suffix = meter.suffix ? `   ${meter.suffix}` : "";
-	return `${meter.label.padEnd(7)} ${renderBar(value)} ${percentText}  ${spend.padEnd(spendWidth)}${suffix}`.trimEnd();
+	return `${meter.label.padEnd(7)} ${renderBar(value, size)} ${percentText}  ${spend.padEnd(spendWidth)}${suffix}`.trimEnd();
+}
+
+function boxPanel(lines: string[], width?: number): string[] {
+	const widest = lines.reduce((max, line) => Math.max(max, visibleWidth(line)), 0);
+	const boxWidth =
+		typeof width === "number" && Number.isFinite(width)
+			? Math.min(widest + 4, Math.max(6, Math.floor(width)))
+			: widest + 4;
+	const inner = Math.max(0, boxWidth - 4);
+	const label = truncate(lines[0] ?? "", Math.max(0, boxWidth - 6), "…");
+	const dashes = Math.max(0, boxWidth - 5 - visibleWidth(label));
+	const top = `${DIM}╭─ ${RESET}${label}${DIM} ${"─".repeat(dashes)}╮${RESET}`;
+	const body = lines.slice(1).map((line) => {
+		const text = truncate(line, inner, "…");
+		const pad = Math.max(0, inner - visibleWidth(text));
+		return `${DIM}│${RESET} ${text}${" ".repeat(pad)} ${DIM}│${RESET}`;
+	});
+	const bottom = `${DIM}╰${"─".repeat(Math.max(0, boxWidth - 2))}╯${RESET}`;
+	return [top, ...body, bottom];
 }
 
 export function buildPanelLines(
 	state: { usage?: OpenKodoUsage; loading: boolean; error?: string },
 	now: number,
+	size: PanelSize = "normal",
+	width?: number,
 ): string[] {
+	const compact = size === "compact";
 	const header = `${BOLD}OpenKodo${RESET}`;
 	const errorText = state.error ? sanitizeServerText(state.error, MAX_TEXT) : "";
+	const errorLine = `${DIM}${errorText}${RESET}`;
 	const usage = state.usage;
 
 	if (!usage) {
-		const lines = [header];
+		const lines = compact ? [] : [header];
 		if (state.loading) lines.push(`${DIM}loading usage…${RESET}`);
 		else {
 			lines.push(`${DIM}usage unavailable${RESET}`);
-			if (errorText) lines.push(`${DIM}${errorText}${RESET}`);
+			if (errorText) lines.push(errorLine);
 		}
-		return lines.slice(0, MAX_LINES);
+		return boxPanel(lines.slice(0, MAX_LINES - 1), width);
 	}
 
 	const plan = sanitizeServerText(usage.plan, MAX_TEXT);
@@ -170,8 +198,16 @@ export function buildPanelLines(
 	}
 	footer += `   ·   ${formatCommas(requests7d)} requests (7d)`;
 
-	const rows = meters.map((meter, index) => renderMeter(meter, spends[index] ?? "", spendWidth));
-	const lines = [title, "", ...rows, "", footer];
-	if (errorText) lines.push(`${DIM}${errorText}${RESET}`);
-	return lines.slice(0, MAX_LINES);
+	const compactMeta = [
+		plan || planCode,
+		email,
+		`${formatUsd(remaining)} left`,
+		requestsLimit5h > 0 ? `${formatCommas(requests5h)}/${formatCommas(requestsLimit5h)} (5h)` : "",
+	].filter((part) => part.length > 0);
+	const compactTitle = `${header}${compactMeta.length > 0 ? `  ·  ${compactMeta.join("  ·  ")}` : ""}`;
+
+	const rows = meters.map((meter, index) => renderMeter(meter, spends[index] ?? "", spendWidth, size));
+	const lines = compact ? [compactTitle, ...rows] : [title, "", ...rows, "", footer];
+	if (errorText) lines.push(errorLine);
+	return boxPanel(lines.slice(0, MAX_LINES - 1), width);
 }
