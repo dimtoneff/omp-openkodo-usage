@@ -2,6 +2,8 @@
 
 OpenKodo credit and request usage panel for the active model. While an OpenKodo model is active, it shows your 5-hour, weekly and monthly limits above the editor.
 
+`omp` is oh-my-pi, and this is a plugin for it.
+
 ```
 OpenKodo  ·  Pro (pro)  ·  dev@example.com
 
