@@ -1,0 +1,9 @@
+{
+  "name": "omp-openkodo-usage",
+  "version": "1.0.0",
+  "private": true,
+  "description": "omp OpenKodo usage panel for active OpenKodo models",
+  "omp": {
+    "extensions": ["./index.ts"]
+  }
+}
