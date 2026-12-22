@@ -2,6 +2,7 @@ import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import { sanitizeServerText, type OpenKodoUsage } from "./usage";
 
 export type PanelSize = "compact" | "normal" | "large";
+export type PanelAlign = "left" | "right";
 
 const NORMAL_BAR_WIDTH = 28;
 const LARGE_BAR_WIDTH = 30;
@@ -20,6 +21,21 @@ const EMPTY = "░";
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
+
+export function alignPanelLines(lines: string[], columns: number, align: PanelAlign): string[] {
+	if (align === "left") return lines;
+	const meterWidth = lines.reduce(
+		(widest, line) => (line.includes("█") || line.includes("░") ? Math.max(widest, visibleWidth(line)) : widest),
+		0,
+	);
+	const meterPad = Math.max(0, columns - meterWidth);
+	return lines.map((line) => {
+		if (line === "") return line;
+		if (line.includes("█") || line.includes("░")) return " ".repeat(meterPad) + line;
+		const pad = columns - visibleWidth(line);
+		return pad > 0 ? " ".repeat(pad) + line : line;
+	});
+}
 const WINDOW_5H_MS = 5 * HOUR_MS;
 const WINDOW_7D_MS = 7 * DAY_MS;
 

@@ -2,8 +2,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
-import { buildPanelLines, formatDuration, type PanelSize } from "./panel";
+import { jsx } from "@oh-my-pi/pi-tui/jsx-runtime";
+import { alignPanelLines, buildPanelLines, formatDuration, type PanelAlign, type PanelSize } from "./panel";
 import { showSizePicker } from "./size-picker";
 import { fetchOpenKodoUsage, isOpenKodoModel, type OpenKodoUsage } from "./usage";
 
@@ -33,7 +33,6 @@ const KEY_RESOLUTION_ERROR = "could not resolve OpenKodo API key";
 const TIMEOUT_ERROR = "request timed out";
 const UNREACHABLE_ERROR = "cannot reach OpenKodo";
 
-type PanelAlign = "left" | "right";
 type RefreshMode = "force" | "routine";
 type NotifyType = "info" | "warning" | "error";
 
@@ -154,23 +153,14 @@ export default function openKodoUsageExtension(pi: ExtensionAPI): void {
 		try {
 			ctx.ui.setWidget(
 				WIDGET_KEY,
-				(ui) => {
-					const columns = Math.max(0, ui.size().columns);
-					const lines = buildPanelLines({ usage, loading, error }, Date.now(), size, columns);
-					if (align === "left") return lines;
-					const meterWidth = lines.reduce(
-						(widest, line) =>
-							line.includes("█") || line.includes("░") ? Math.max(widest, visibleWidth(line)) : widest,
-						0,
-					);
-					const meterPad = Math.max(0, columns - meterWidth);
-					return lines.map((line) => {
-						if (line === "") return line;
-						if (line.includes("█") || line.includes("░")) return " ".repeat(meterPad) + line;
-						const pad = columns - visibleWidth(line);
-						return pad > 0 ? " ".repeat(pad) + line : line;
-					});
-				},
+				() =>
+					jsx("canvas", {
+						paint: (width) => {
+							const columns = Math.max(0, width);
+							const lines = buildPanelLines({ usage, loading, error }, Date.now(), size, columns);
+							return alignPanelLines(lines, columns, align);
+						},
+					}),
 				{ placement: "aboveEditor" },
 			);
 		} catch (cause) {
