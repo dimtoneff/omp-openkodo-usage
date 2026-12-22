@@ -1,4 +1,5 @@
 import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
+import { deepSeekBadge } from "./deepseek";
 import { sanitizeServerText, type OpenKodoUsage } from "./usage";
 
 export type PanelSize = "compact" | "normal" | "large";
@@ -122,12 +123,16 @@ function renderMeter(meter: Meter, spend: string, spendWidth: number, size: Pane
 
 function boxPanel(lines: string[], width?: number): string[] {
 	const widest = lines.reduce((max, line) => Math.max(max, visibleWidth(line)), 0);
-	const boxWidth =
+	const labelWidth = visibleWidth(lines[0] ?? "");
+	const cap =
 		typeof width === "number" && Number.isFinite(width)
-			? Math.min(widest + 4, Math.max(6, Math.floor(width)))
-			: widest + 4;
+			? Math.max(6, Math.floor(width))
+			: Number.POSITIVE_INFINITY;
+	// The top border spends 5 cells on "╭─ ", " " and "╮", so the box must be at least
+	// labelWidth + 5 wide or the label (header plus badge) gets truncated away.
+	const boxWidth = Math.min(Math.max(widest + 4, labelWidth + 5), cap);
 	const inner = Math.max(0, boxWidth - 4);
-	const label = truncate(lines[0] ?? "", Math.max(0, boxWidth - 6), "…");
+	const label = truncate(lines[0] ?? "", Math.max(0, boxWidth - 5), "…");
 	const dashes = Math.max(0, boxWidth - 5 - visibleWidth(label));
 	const top = `${DIM}╭─ ${RESET}${label}${DIM} ${"─".repeat(dashes)}╮${RESET}`;
 	const body = lines.slice(1).map((line) => {
@@ -137,6 +142,11 @@ function boxPanel(lines: string[], width?: number): string[] {
 	});
 	const bottom = `${DIM}╰${"─".repeat(Math.max(0, boxWidth - 2))}╯${RESET}`;
 	return [top, ...body, bottom];
+}
+
+function withDeepSeekBadge(lines: string[], now: number): string[] {
+	if (lines.length === 0) return [deepSeekBadge(now)];
+	return [`${lines[0]}${deepSeekBadge(now)}`, ...lines.slice(1)];
 }
 
 export function buildPanelLines(
@@ -158,7 +168,7 @@ export function buildPanelLines(
 			lines.push(`${DIM}usage unavailable${RESET}`);
 			if (errorText) lines.push(errorLine);
 		}
-		return boxPanel(lines.slice(0, MAX_LINES - 1), width);
+		return boxPanel(withDeepSeekBadge(lines, now).slice(0, MAX_LINES - 1), width);
 	}
 
 	const plan = sanitizeServerText(usage.plan, MAX_TEXT);
@@ -225,5 +235,5 @@ export function buildPanelLines(
 	const rows = meters.map((meter, index) => renderMeter(meter, spends[index] ?? "", spendWidth, size));
 	const lines = compact ? [compactTitle, ...rows] : [title, "", ...rows, "", footer];
 	if (errorText) lines.push(errorLine);
-	return boxPanel(lines.slice(0, MAX_LINES - 1), width);
+	return boxPanel(withDeepSeekBadge(lines, now).slice(0, MAX_LINES - 1), width);
 }
